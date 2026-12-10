@@ -69,8 +69,10 @@ jobs:
           RELEASE_PACKAGE: ${{ inputs.release-package }}
           NPM_CONFIG_PROVENANCE: "true"
         run: |
+          # Outside the checkout: `git add -A` below would commit the notes into the release.
+          notes="$RUNNER_TEMP/release-notes.md"
           previous=$(git describe --tags --abbrev=0 2>/dev/null || git rev-list --max-parents=0 HEAD)
-          $QG release-notes --from "$previous" --to HEAD --repo "$GITHUB_REPOSITORY" --output notes.md
+          $QG release-notes --from "$previous" --to HEAD --repo "$GITHUB_REPOSITORY" --output "$notes"
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -91,7 +93,7 @@ jobs:
           # `changeset publish` may have tagged already.
           git rev-parse -q --verify "refs/tags/v$version" >/dev/null || git tag "v$version"
           git push origin "v$version"
-          gh release create "v$version" --title "v$version" --notes-file notes.md
+          gh release create "v$version" --title "v$version" --notes-file "$notes"
 
           git fetch origin canary
           if git merge-base --is-ancestor origin/canary HEAD; then

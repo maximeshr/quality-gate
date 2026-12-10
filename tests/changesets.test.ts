@@ -12,7 +12,7 @@ const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf-8" });
 
 /** A pull request lookup that always fails */
-const failing = vi.fn<(repository: string, sha: string) => string | undefined>();
+const failing = vi.fn<(repository: string, since: string) => string | undefined>();
 
 describe(parseChangeset, () => {
   it("reads the bumps and the summary", () => {
@@ -128,27 +128,53 @@ describe("releaseNotes pull requests", () => {
     process.chdir(previous);
   });
 
-  it("lists each pull request once, sorted, without the release pull requests", () => {
-    const asked: string[] = [];
+  it("lists the pull requests merged in the range, sorted, in one lookup", () => {
+    const [two = "", one = "", init = ""] = git(repo, "rev-list", "HEAD").trim().split("\n");
+    const asked: string[][] = [];
 
-    const pulls = (repository: string, sha: string) => {
-      asked.push(repository);
+    const pulls = (repository: string, since: string) => {
+      asked.push([repository, since]);
 
-      // Both commits belong to #12 and #4, and #30 is the release pull request into main
-      return sha.length === 40
-        ? "12\tfeat: one\talice\tcanary\n4\tfix: two\tbob\tcanary\n30\tRelease pkg@1.0.0\tbot\tmain\n"
-        : undefined;
+      // #3 was merged before the range, #30 is the release pull request into main
+      return [
+        `12\tfeat: one\talice\tcanary\t${one}`,
+        `4\tfix: two\tbob\tcanary\t${two}`,
+        `3\tchore: init\tcarol\tcanary\t${init}`,
+        `30\tRelease pkg@1.0.0\tbot\tmain\t${two}`,
+        "",
+      ].join("\n");
     };
 
     const notes = releaseNotes({ from: "HEAD~2", to: "HEAD", repository: "o/r", pulls });
 
-    expect(asked).toStrictEqual(["o/r", "o/r"]);
+    expect(asked).toStrictEqual([["o/r", git(repo, "log", "-1", "--format=%cI", init).trim()]]);
     expect(notes).toContain("### Pull requests\n\n- #4 fix: two (bob)\n- #12 feat: one (alice)\n");
     expect(notes).not.toContain("#30");
+    expect(notes).not.toContain("#3 ");
     expect(notes).toContain("_No pending changeset._");
   });
 
-  it("skips a commit whose lookup fails, and the section without a repository", () => {
+  it("keeps the most recent commits of a long range", () => {
+    // One fast-import process: 100 `git commit` calls outlast the test timeout
+    const stream = Array.from({ length: 100 }, (_, index) => {
+      const message = `chore: step ${index}`;
+
+      return `commit refs/heads/canary\ncommitter Test <test@example.com> ${index} +0000\ndata ${message.length}\n${message}\n`;
+    });
+
+    execFileSync("git", ["fast-import", "--quiet"], {
+      cwd: repo,
+      input: `reset refs/heads/canary\nfrom ${git(repo, "rev-parse", "HEAD").trim()}\n\n${stream.join("\n")}`,
+    });
+
+    const notes = releaseNotes({ from: "HEAD~102", to: "HEAD" });
+
+    expect(notes).toContain("chore: step 99");
+    expect(notes).not.toContain("feat: one");
+    expect(notes).toContain("- _…and 2 earlier commits._");
+  });
+
+  it("skips the section when the lookup fails or without a repository", () => {
     expect(
       releaseNotes({ from: "HEAD~2", to: "HEAD", repository: "o/r", pulls: failing }),
     ).not.toContain("### Pull requests");

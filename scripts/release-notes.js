@@ -13,8 +13,11 @@ const GROUPS = [
 
 /**
  * @typedef {{ number: string, title: string, author: string }} PullRequest
- * @typedef {(repository: string, sha: string) => string | undefined} PullsLookup
+ * @typedef {(repository: string, since: string) => string | undefined} PullsLookup
  */
+
+/** Longest commit list kept in the notes: GitHub caps a pull request body at 65,536 characters */
+const MAX_COMMITS = 100;
 
 /**
  * @param {string[]} args Git arguments
@@ -27,19 +30,31 @@ const git = (args) => {
 };
 
 /**
- * Pull requests of a commit, through the GitHub API (needs `gh`)
+ * Pull requests merged since a date (GitHub search returns at most 1,000), in one paginated `gh` query: a lookup per commit takes
+ * an hour and hits the API rate limit on a long range, like a first release
  *
  * @type {PullsLookup}
- * @returns {string | undefined} One `number<TAB>title<TAB>author<TAB>base` line each, or undefined when the call fails
+ * @returns {string | undefined} One `number<TAB>title<TAB>author<TAB>base<TAB>merge commit` line
+ *   each, or undefined when the call fails
  */
-const githubPulls = (repository, sha) => {
+const githubPulls = (repository, since) => {
   const result = spawnSync(
     "gh",
     [
-      "api",
-      `repos/${repository}/commits/${sha}/pulls`,
+      "pr",
+      "list",
+      "--repo",
+      repository,
+      "--state",
+      "merged",
+      "--search",
+      `merged:>=${since}`,
+      "--limit",
+      "1000",
+      "--json",
+      "number,title,author,baseRefName,mergeCommit",
       "--jq",
-      ".[] | [.number, .title, .user.login, .base.ref] | @tsv",
+      ".[] | [.number, .title, .author.login, .baseRefName, .mergeCommit.oid] | @tsv",
     ],
     { encoding: "utf-8" },
   );
@@ -48,30 +63,29 @@ const githubPulls = (repository, sha) => {
 };
 
 /**
- * Pull requests behind the commits of the range, release pull requests (into main) excluded
+ * Pull requests merged by a commit of the range, release pull requests (into main) excluded
  *
- * @param {string[]} shas Commits of the range
- * @param {string | undefined} repository GitHub `owner/name`
- * @param {PullsLookup} pulls Looks up the pull requests of a commit
+ * @param {{ from: string, to: string, repository: string | undefined, pulls: PullsLookup }} options The
+ *   range, the GitHub `owner/name`, and the pull requests lookup
  * @returns {PullRequest[]} The pull requests, sorted by number
  */
-const pullRequests = (shas, repository, pulls) => {
-  if (repository === undefined || repository === "") {
+const pullRequests = ({ from, to, repository, pulls }) => {
+  const since = git(["log", "-1", "--format=%cI", from]);
+
+  if (repository === undefined || repository === "" || since === "") {
     return [];
   }
 
+  const range = new Set(git(["rev-list", `${from}..${to}`]).split("\n"));
+  const output = pulls(repository, since) ?? "";
   /** @type {Map<string, PullRequest>} */
   const seen = new Map();
 
-  for (const sha of shas) {
-    const output = pulls(repository, sha) ?? "";
+  for (const line of output.split("\n").filter((entry) => entry !== "")) {
+    const [number = "", title = "", author = "", baseRef = "", mergeCommit = ""] = line.split("\t");
 
-    for (const line of output.split("\n").filter((entry) => entry !== "")) {
-      const [number = "", title = "", author = "", baseRef = ""] = line.split("\t");
-
-      if (baseRef !== "main" && !seen.has(number)) {
-        seen.set(number, { author, number, title });
-      }
+    if (baseRef !== "main" && range.has(mergeCommit)) {
+      seen.set(number, { author, number, title });
     }
   }
 
@@ -121,11 +135,7 @@ export const releaseNotes = ({ from, to, repository, pulls = githubPulls }) => {
   const log = git(["log", "--no-merges", "--format=%H%x09%h%x09%s%x09%an", `${from}..${to}`]);
   const commits = log === "" ? [] : log.split("\n").map((line) => line.split("\t"));
 
-  const prs = pullRequests(
-    commits.map(([sha = ""]) => sha),
-    repository,
-    pulls,
-  );
+  const prs = pullRequests({ from, pulls, repository, to });
 
   if (prs.length > 0) {
     lines.push("### Pull requests", "");
@@ -143,8 +153,12 @@ export const releaseNotes = ({ from, to, repository, pulls = githubPulls }) => {
     lines.push("_No commit._");
   }
 
-  for (const [, short = "", subject = "", author = ""] of commits) {
+  for (const [, short = "", subject = "", author = ""] of commits.slice(0, MAX_COMMITS)) {
     lines.push(`- \`${short}\` ${subject} (${author})`);
+  }
+
+  if (commits.length > MAX_COMMITS) {
+    lines.push(`- _…and ${commits.length - MAX_COMMITS} earlier commits._`);
   }
 
   lines.push("");
