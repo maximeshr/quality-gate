@@ -1,3 +1,5 @@
+# A hook exports `GIT_DIR` and the like, which would point a test's git at this repository: drop them first.
+unset $(git rev-parse --local-env-vars)
 vp check --deny-warnings
 vp test
 node bin/quality-gate.js deadcode
