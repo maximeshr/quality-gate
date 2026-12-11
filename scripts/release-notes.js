@@ -16,7 +16,8 @@ const GROUPS = [
  * @typedef {(repository: string) => string | undefined} PullsLookup
  */
 
-// Merged pull requests the lookup reads: enough for a first release of a busy repository
+// Merged pull requests the lookup reads, the most recently created first: one created
+// before the last 1000 but merged in the range is missed
 const MERGED_LIMIT = "1000";
 
 /**
@@ -33,8 +34,8 @@ const git = (args) => {
  * The repository's merged pull requests, in one `gh` call rather than one API call per commit
  *
  * @type {PullsLookup}
- * @returns {string | undefined} One `number<TAB>title<TAB>author<TAB>base<TAB>merge commit` line
- *   each, or undefined when the call fails
+ * @returns {string | undefined} One `number<TAB>title<TAB>author<TAB>base<TAB>merge commit<TAB>head`
+ *   line each, or undefined when the call fails
  */
 const githubPulls = (repository) => {
   const result = spawnSync(
@@ -49,7 +50,7 @@ const githubPulls = (repository) => {
       "--limit",
       MERGED_LIMIT,
       "--json",
-      "number,title,author,baseRefName,mergeCommit",
+      "number,title,author,baseRefName,headRefName,mergeCommit",
       "--jq",
       '.[] | [.number, .title, .author.login, .baseRefName, (.mergeCommit.oid // "")] | @tsv',
     ],
@@ -60,7 +61,8 @@ const githubPulls = (repository) => {
 };
 
 /**
- * Pull requests merged by a commit of the range, release pull requests (into main) excluded
+ * Pull requests merged by a commit of the range, release pull requests (into main) and the
+ * syncs of main back into canary excluded
  *
  * @param {{ from: string, to: string }} range The range
  * @param {string | undefined} repository GitHub `owner/name`
@@ -85,9 +87,10 @@ const pullRequests = ({ from, to }, repository, pulls) => {
   const seen = new Map();
 
   for (const line of output.split("\n").filter((entry) => entry !== "")) {
-    const [number = "", title = "", author = "", baseRef = "", merge = ""] = line.split("\t");
+    const [number = "", title = "", author = "", baseRef = "", merge = "", headRef = ""] =
+      line.split("\t");
 
-    if (baseRef !== "main" && inRange.has(merge) && !seen.has(number)) {
+    if (baseRef !== "main" && headRef !== "main" && inRange.has(merge) && !seen.has(number)) {
       seen.set(number, { author, number, title });
     }
   }

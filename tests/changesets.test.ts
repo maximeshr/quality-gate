@@ -11,8 +11,8 @@ import { releaseNotes } from "../scripts/release-notes.js";
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf-8" });
 
-/** A pull request lookup whose pull request has no merge commit */
-const unmerged = () => "4\tfix: two\tbob\tcanary\t\n";
+/** A pull request lookup with one merged pull request */
+const merged = () => "4\tfix: two\tbob\tcanary\tabc\tfix/two\n";
 
 /** A pull request lookup that always fails */
 const failing = vi.fn<(repository: string) => string | undefined>();
@@ -138,11 +138,13 @@ describe("releaseNotes pull requests", () => {
     const pulls = (repository: string) => {
       asked.push(repository);
 
-      // #30 is the release pull request into main, #2 was merged before the range, #7 by no commit
+      // #30 is the release pull request into main, #31 the sync of main back into canary, #2 was
+      // merged before the range, #7 by no commit
       return [
         `12\tfeat: one\talice\tcanary\t${one}`,
         `4\tfix: two\tbob\tcanary\t${two}`,
-        `30\tRelease pkg@1.0.0\tbot\tmain\t${two}`,
+        `30\tRelease pkg@1.0.0\tbot\tmain\t${two}\tcanary`,
+        `31\tchore: bring v1.0.0 back into canary\tbot\tcanary\t${one}\tmain`,
         `2\tchore: init\tcarol\tcanary\t${init}`,
         "7\tdocs: closed\tdave\tcanary\t",
         "",
@@ -153,13 +155,13 @@ describe("releaseNotes pull requests", () => {
 
     expect(asked).toStrictEqual(["o/r"]);
     expect(notes).toContain("### Pull requests\n\n- #4 fix: two (bob)\n- #12 feat: one (alice)\n");
-    expect(notes).not.toMatch(/#30|#2 |#7/u);
+    expect(notes).not.toMatch(/#30|#31|#2 |#7/u);
     expect(notes).toContain("_No pending changeset._");
   });
 
-  it("lists no pull request when the range is empty", () => {
+  it("lists no pull request when the range is empty, even a merged one", () => {
     expect(
-      releaseNotes({ from: "HEAD", to: "HEAD", repository: "o/r", pulls: unmerged }),
+      releaseNotes({ from: "HEAD", to: "HEAD", repository: "o/r", pulls: merged }),
     ).not.toContain("### Pull requests");
   });
 
