@@ -13,8 +13,11 @@ const GROUPS = [
 
 /**
  * @typedef {{ number: string, title: string, author: string }} PullRequest
- * @typedef {(repository: string, sha: string) => string | undefined} PullsLookup
+ * @typedef {(repository: string) => string | undefined} PullsLookup
  */
+
+// Merged pull requests the lookup reads: enough for a first release of a busy repository
+const MERGED_LIMIT = "1000";
 
 /**
  * @param {string[]} args Git arguments
@@ -27,19 +30,28 @@ const git = (args) => {
 };
 
 /**
- * Pull requests of a commit, through the GitHub API (needs `gh`)
+ * The repository's merged pull requests, in one `gh` call rather than one API call per commit
  *
  * @type {PullsLookup}
- * @returns {string | undefined} One `number<TAB>title<TAB>author<TAB>base` line each, or undefined when the call fails
+ * @returns {string | undefined} One `number<TAB>title<TAB>author<TAB>base<TAB>merge commit` line
+ *   each, or undefined when the call fails
  */
-const githubPulls = (repository, sha) => {
+const githubPulls = (repository) => {
   const result = spawnSync(
     "gh",
     [
-      "api",
-      `repos/${repository}/commits/${sha}/pulls`,
+      "pr",
+      "list",
+      "--repo",
+      repository,
+      "--state",
+      "merged",
+      "--limit",
+      MERGED_LIMIT,
+      "--json",
+      "number,title,author,baseRefName,mergeCommit",
       "--jq",
-      ".[] | [.number, .title, .user.login, .base.ref] | @tsv",
+      '.[] | [.number, .title, .author.login, .baseRefName, (.mergeCommit.oid // "")] | @tsv',
     ],
     { encoding: "utf-8" },
   );
@@ -48,30 +60,35 @@ const githubPulls = (repository, sha) => {
 };
 
 /**
- * Pull requests behind the commits of the range, release pull requests (into main) excluded
+ * Pull requests merged by a commit of the range, release pull requests (into main) excluded
  *
- * @param {string[]} shas Commits of the range
+ * @param {{ from: string, to: string }} range The range
  * @param {string | undefined} repository GitHub `owner/name`
- * @param {PullsLookup} pulls Looks up the pull requests of a commit
+ * @param {PullsLookup} pulls Looks up the repository's merged pull requests
  * @returns {PullRequest[]} The pull requests, sorted by number
  */
-const pullRequests = (shas, repository, pulls) => {
+const pullRequests = ({ from, to }, repository, pulls) => {
   if (repository === undefined || repository === "") {
     return [];
   }
 
+  // Merge commits included: a merge-commit pull request is merged by one
+  const inRange = new Set(
+    git(["rev-list", `${from}..${to}`])
+      .split("\n")
+      .filter((sha) => sha !== ""),
+  );
+
+  const output = pulls(repository) ?? "";
+
   /** @type {Map<string, PullRequest>} */
   const seen = new Map();
 
-  for (const sha of shas) {
-    const output = pulls(repository, sha) ?? "";
+  for (const line of output.split("\n").filter((entry) => entry !== "")) {
+    const [number = "", title = "", author = "", baseRef = "", merge = ""] = line.split("\t");
 
-    for (const line of output.split("\n").filter((entry) => entry !== "")) {
-      const [number = "", title = "", author = "", baseRef = ""] = line.split("\t");
-
-      if (baseRef !== "main" && !seen.has(number)) {
-        seen.set(number, { author, number, title });
-      }
+    if (baseRef !== "main" && inRange.has(merge) && !seen.has(number)) {
+      seen.set(number, { author, number, title });
     }
   }
 
@@ -121,11 +138,7 @@ export const releaseNotes = ({ from, to, repository, pulls = githubPulls }) => {
   const log = git(["log", "--no-merges", "--format=%H%x09%h%x09%s%x09%an", `${from}..${to}`]);
   const commits = log === "" ? [] : log.split("\n").map((line) => line.split("\t"));
 
-  const prs = pullRequests(
-    commits.map(([sha = ""]) => sha),
-    repository,
-    pulls,
-  );
+  const prs = pullRequests({ from, to }, repository, pulls);
 
   if (prs.length > 0) {
     lines.push("### Pull requests", "");

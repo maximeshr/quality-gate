@@ -11,8 +11,11 @@ import { releaseNotes } from "../scripts/release-notes.js";
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf-8" });
 
+/** A pull request lookup whose pull request has no merge commit */
+const unmerged = () => "4\tfix: two\tbob\tcanary\t\n";
+
 /** A pull request lookup that always fails */
-const failing = vi.fn<(repository: string, sha: string) => string | undefined>();
+const failing = vi.fn<(repository: string) => string | undefined>();
 
 describe(parseChangeset, () => {
   it("reads the bumps and the summary", () => {
@@ -128,27 +131,39 @@ describe("releaseNotes pull requests", () => {
     process.chdir(previous);
   });
 
-  it("lists each pull request once, sorted, without the release pull requests", () => {
+  it("lists each pull request merged in the range once, sorted, in one lookup", () => {
     const asked: string[] = [];
+    const [two = "", one = "", init = ""] = git(repo, "rev-list", "HEAD").split("\n");
 
-    const pulls = (repository: string, sha: string) => {
+    const pulls = (repository: string) => {
       asked.push(repository);
 
-      // Both commits belong to #12 and #4, and #30 is the release pull request into main
-      return sha.length === 40
-        ? "12\tfeat: one\talice\tcanary\n4\tfix: two\tbob\tcanary\n30\tRelease pkg@1.0.0\tbot\tmain\n"
-        : undefined;
+      // #30 is the release pull request into main, #2 was merged before the range, #7 by no commit
+      return [
+        `12\tfeat: one\talice\tcanary\t${one}`,
+        `4\tfix: two\tbob\tcanary\t${two}`,
+        `30\tRelease pkg@1.0.0\tbot\tmain\t${two}`,
+        `2\tchore: init\tcarol\tcanary\t${init}`,
+        "7\tdocs: closed\tdave\tcanary\t",
+        "",
+      ].join("\n");
     };
 
     const notes = releaseNotes({ from: "HEAD~2", to: "HEAD", repository: "o/r", pulls });
 
-    expect(asked).toStrictEqual(["o/r", "o/r"]);
+    expect(asked).toStrictEqual(["o/r"]);
     expect(notes).toContain("### Pull requests\n\n- #4 fix: two (bob)\n- #12 feat: one (alice)\n");
-    expect(notes).not.toContain("#30");
+    expect(notes).not.toMatch(/#30|#2 |#7/u);
     expect(notes).toContain("_No pending changeset._");
   });
 
-  it("skips a commit whose lookup fails, and the section without a repository", () => {
+  it("lists no pull request when the range is empty", () => {
+    expect(
+      releaseNotes({ from: "HEAD", to: "HEAD", repository: "o/r", pulls: unmerged }),
+    ).not.toContain("### Pull requests");
+  });
+
+  it("skips the section when the lookup fails, and without a repository", () => {
     expect(
       releaseNotes({ from: "HEAD~2", to: "HEAD", repository: "o/r", pulls: failing }),
     ).not.toContain("### Pull requests");

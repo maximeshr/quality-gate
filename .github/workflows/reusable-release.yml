@@ -69,8 +69,12 @@ jobs:
           RELEASE_PACKAGE: ${{ inputs.release-package }}
           NPM_CONFIG_PROVENANCE: "true"
         run: |
-          previous=$(git describe --tags --abbrev=0 2>/dev/null || git rev-list --max-parents=0 HEAD)
-          $QG release-notes --from "$previous" --to HEAD --repo "$GITHUB_REPOSITORY" --output notes.md
+          # No tag yet (the first release): the commits the merged release pull request brings,
+          # never the whole history from the root commit.
+          previous=$(git describe --tags --abbrev=0 2>/dev/null || git rev-parse HEAD^1)
+          # Outside the working tree: `git add -A` below must never commit the notes.
+          notes="$RUNNER_TEMP/notes.md"
+          $QG release-notes --from "$previous" --to HEAD --repo "$GITHUB_REPOSITORY" --output "$notes"
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -91,7 +95,7 @@ jobs:
           # `changeset publish` may have tagged already.
           git rev-parse -q --verify "refs/tags/v$version" >/dev/null || git tag "v$version"
           git push origin "v$version"
-          gh release create "v$version" --title "v$version" --notes-file notes.md
+          gh release create "v$version" --title "v$version" --notes-file "$notes"
 
           git fetch origin canary
           if git merge-base --is-ancestor origin/canary HEAD; then
