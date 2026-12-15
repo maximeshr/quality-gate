@@ -25,7 +25,7 @@ jobs:
         with:
           # Full history: the report lists the coverage of the files changed since the base branch.
           fetch-depth: 0
-      - uses: voidzero-dev/setup-vp@v1.22.0
+      - uses: voidzero-dev/setup-vp@v1.22.1
         with:
           node-version: ${{ inputs.node-version }}
           cache: true
